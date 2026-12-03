@@ -1,7 +1,7 @@
 {
   "name": "better-auth-razorpay",
   "author": "Jason Richard Kendrick",
-  "version": "2.0.8",
+  "version": "2.1.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

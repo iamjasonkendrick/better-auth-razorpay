@@ -663,3 +663,136 @@ export async function onSubscriptionCancelled(
     );
   }
 }
+
+/**
+ * subscription.offer_updated — offer linked/unlinked on a subscription.
+ */
+export async function onSubscriptionOfferUpdated(
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  try {
+    if (!options.subscription?.enabled) return;
+    const razorpaySub = event.payload.subscription?.entity;
+    if (!razorpaySub) return;
+    const subscription = await findSubscriptionByRazorpayId(
+      ctx,
+      razorpaySub.id,
+    );
+    await options.subscription.onSubscriptionUpdated?.({
+      event,
+      razorpaySubscription: razorpaySub,
+      subscription: (subscription || {
+        id: razorpaySub.id,
+        plan: razorpaySub.plan_id,
+        referenceId: "",
+        status: razorpaySub.status,
+      }) as Subscription,
+    });
+  } catch (error: any) {
+    ctx.context.logger.error(
+      `Razorpay webhook (subscription.offer_updated) failed: ${error.message}`,
+    );
+  }
+}
+
+export async function onPaymentAuthorized(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const payment = event.payload.payment?.entity;
+  if (!payment) return;
+  await options.onPaymentAuthorized?.({ event, payment });
+}
+
+export async function onPaymentCaptured(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const payment = event.payload.payment?.entity;
+  if (!payment) return;
+  await options.onPaymentCaptured?.({ event, payment });
+}
+
+export async function onPaymentFailed(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const payment = event.payload.payment?.entity;
+  if (!payment) return;
+  await options.onPaymentFailed?.({ event, payment });
+}
+
+export async function onOrderPaid(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const order = event.payload.order?.entity;
+  if (!order) return;
+  await options.onOrderPaid?.({ event, order });
+}
+
+export async function onRefundCreated(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const refund = event.payload.refund?.entity;
+  if (!refund) return;
+  await options.onRefundCreated?.({ event, refund });
+}
+
+export async function onRefundProcessed(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const refund = event.payload.refund?.entity;
+  if (!refund) return;
+  await options.onRefundProcessed?.({ event, refund });
+}
+
+export async function onRefundFailed(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const refund = event.payload.refund?.entity;
+  if (!refund) return;
+  await options.onRefundFailed?.({ event, refund });
+}
+
+export async function onInvoicePaid(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const invoice = event.payload.invoice?.entity;
+  if (!invoice) return;
+  await options.onInvoicePaid?.({ event, invoice });
+}
+
+export async function onInvoicePartiallyPaid(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const invoice = event.payload.invoice?.entity;
+  if (!invoice) return;
+  await options.onInvoicePartiallyPaid?.({ event, invoice });
+}
+
+export async function onInvoiceExpired(
+  _ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  event: RazorpayWebhookEvent,
+) {
+  const invoice = event.payload.invoice?.entity;
+  if (!invoice) return;
+  await options.onInvoiceExpired?.({ event, invoice });
+}

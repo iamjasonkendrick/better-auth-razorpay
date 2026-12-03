@@ -5,6 +5,7 @@ import type {
   AuthorizeReferenceAction,
   CustomerType,
   RazorpayCtxSession,
+  RazorpayOptions,
   SubscriptionOptions,
 } from "./types";
 import { createAPIError } from "./utils";
@@ -20,6 +21,55 @@ export const razorpaySessionMiddleware = createAuthMiddleware(
     };
   },
 );
+
+/**
+ * Merchant/admin HTTP access. Only used when `authorizeAdmin` is configured;
+ * otherwise merchant routes stay SERVER_ONLY.
+ */
+export const adminMiddleware = (options: RazorpayOptions) =>
+  createAuthMiddleware(
+    {
+      use: [razorpaySessionMiddleware],
+    },
+    async (ctx) => {
+      const session = ctx.context.session as RazorpayCtxSession;
+      if (!options.authorizeAdmin) {
+        throw createAPIError(
+          "FORBIDDEN",
+          RAZORPAY_ERROR_CODES.ADMIN_NOT_CONFIGURED,
+        );
+      }
+      const allowed = await options.authorizeAdmin(
+        {
+          user: session.user,
+          session: session.session,
+        },
+        ctx,
+      );
+      if (!allowed) {
+        throw createAPIError(
+          "FORBIDDEN",
+          RAZORPAY_ERROR_CODES.ADMIN_UNAUTHORIZED,
+        );
+      }
+      return { session };
+    },
+  );
+
+/**
+ * Metadata + middleware for merchant endpoints.
+ * - No `authorizeAdmin`: SERVER_ONLY (auth.api.* only)
+ * - With `authorizeAdmin`: HTTP + session + admin check
+ */
+export function merchantAccess(options: RazorpayOptions) {
+  const allowHttp = typeof options.authorizeAdmin === "function";
+  return {
+    metadata: allowHttp ? {} : { SERVER_ONLY: true as const },
+    use: allowHttp
+      ? [adminMiddleware(options)]
+      : [razorpaySessionMiddleware],
+  };
+}
 
 export const referenceMiddleware = (
   subscriptionOptions: SubscriptionOptions,

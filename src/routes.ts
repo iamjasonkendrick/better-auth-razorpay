@@ -4,20 +4,33 @@ import type { Organization } from "better-auth/plugins/organization";
 import { z } from "zod";
 import { RAZORPAY_ERROR_CODES } from "./error-codes";
 import {
+  onInvoiceExpired,
+  onInvoicePaid,
+  onInvoicePartiallyPaid,
+  onOrderPaid,
+  onPaymentAuthorized,
+  onPaymentCaptured,
+  onPaymentFailed,
+  onRefundCreated,
+  onRefundFailed,
+  onRefundProcessed,
   onSubscriptionActivated,
   onSubscriptionAuthenticated,
   onSubscriptionCancelled,
   onSubscriptionCharged,
   onSubscriptionCompleted,
   onSubscriptionHalted,
+  onSubscriptionOfferUpdated,
   onSubscriptionPaused,
   onSubscriptionPending,
   onSubscriptionResumed,
   onSubscriptionUpdated,
 } from "./hooks";
 import { subscriptionNotes } from "./metadata";
-import { razorpaySessionMiddleware, referenceMiddleware } from "./middleware";
+import { merchantAccess, razorpaySessionMiddleware, referenceMiddleware } from "./middleware";
 import type {
+  AuthorizeReferenceAction,
+  RazorpayCtxSession,
   RazorpayOptions,
   RazorpayWebhookEvent,
   Subscription,
@@ -213,7 +226,7 @@ async function getOrCreateRazorpayCustomerId(
     Object.assign(customerParams, customParams);
 
     const razorpayCustomer = await (
-      options.razorpayClient.customers as any
+      options.razorpayClient!.customers as any
     ).create(customerParams);
 
     await ctx.context.adapter.update({
@@ -415,7 +428,7 @@ export const upgradeSubscription = (options: RazorpayOptions) => {
       });
 
       // Create Razorpay subscription
-      const client = options.razorpayClient;
+      const client = options.razorpayClient!;
 
       const subscriptionCreateParams: Record<string, unknown> = {
         plan_id: razorpayPlanId,
@@ -565,7 +578,7 @@ export const cancelSubscription = (options: RazorpayOptions) => {
       }
 
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const cancelAtCycleEnd = ctx.body.cancelAtCycleEnd ?? false;
 
         await (client.subscriptions as any).cancel(
@@ -677,7 +690,7 @@ export const pauseSubscription = (options: RazorpayOptions) => {
       }
 
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         await (client.subscriptions as any).pause(
           subscription.razorpaySubscriptionId,
           { pause_at: ctx.body.pauseAt || "now" },
@@ -775,7 +788,7 @@ export const resumeSubscription = (options: RazorpayOptions) => {
       }
 
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         await (client.subscriptions as any).resume(
           subscription.razorpaySubscriptionId,
           { resume_at: ctx.body.resumeAt || "now" },
@@ -924,8 +937,25 @@ export const updateSubscription = (options: RazorpayOptions) => {
         );
       }
 
+      if (ctx.body.planId) {
+        const plans = await getPlans(options.subscription);
+        const allowedPlanIds = new Set(
+          (plans || []).flatMap((plan) =>
+            [plan.planId, plan.annualPlanId].filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            ),
+          ),
+        );
+        if (!allowedPlanIds.has(ctx.body.planId)) {
+          throw createAPIError(
+            "BAD_REQUEST",
+            RAZORPAY_ERROR_CODES.SUBSCRIPTION_PLAN_NOT_FOUND,
+          );
+        }
+      }
+
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const updateParams: Record<string, unknown> = {};
 
         if (ctx.body.planId) updateParams.plan_id = ctx.body.planId;
@@ -1115,12 +1145,89 @@ export const getSubscription = (options: RazorpayOptions) => {
         );
       }
 
+      await authorizeSubscriptionReference(
+        ctx,
+        options,
+        subscription.referenceId,
+        "get-subscription",
+      );
+
       return ctx.json(subscription);
     },
   );
 };
 
 // ─── Razorpay-Specific Endpoints ─────────────────────────────────────────────
+
+const authorizeSubscriptionReference = async (
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  referenceId: string,
+  action: AuthorizeReferenceAction,
+) => {
+  const session = ctx.context.session as RazorpayCtxSession | null;
+  if (!session) {
+    throw createAPIError("UNAUTHORIZED", RAZORPAY_ERROR_CODES.UNAUTHORIZED);
+  }
+  if (referenceId === session.user.id) {
+    return;
+  }
+  const subscriptionOptions =
+    options.subscription?.enabled === true ? options.subscription : undefined;
+  const authorizeReference = subscriptionOptions?.authorizeReference;
+  const isAuthorized = authorizeReference
+    ? await authorizeReference(
+        {
+          user: session.user,
+          session: session.session,
+          referenceId,
+          action,
+        },
+        ctx,
+      )
+    : false;
+  if (!isAuthorized) {
+    throw createAPIError("UNAUTHORIZED", RAZORPAY_ERROR_CODES.UNAUTHORIZED);
+  }
+};
+
+/**
+ * Ensure the caller owns (or is authorized for) the local subscription that
+ * maps to a Razorpay subscription ID before proxying merchant API calls.
+ */
+const authorizeRazorpaySubscription = async (
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  razorpaySubscriptionId: string,
+  action: AuthorizeReferenceAction,
+) => {
+  const session = ctx.context.session as RazorpayCtxSession | null;
+  if (!session) {
+    throw createAPIError("UNAUTHORIZED", RAZORPAY_ERROR_CODES.UNAUTHORIZED);
+  }
+  if (!options.subscription?.enabled) {
+    throw createAPIError(
+      "NOT_FOUND",
+      RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND,
+    );
+  }
+  const subscription = await ctx.context.adapter.findOne<Subscription>({
+    model: "subscription",
+    where: [{ field: "razorpaySubscriptionId", value: razorpaySubscriptionId }],
+  });
+  if (!subscription) {
+    throw createAPIError(
+      "NOT_FOUND",
+      RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND,
+    );
+  }
+  await authorizeSubscriptionReference(
+    ctx,
+    options,
+    subscription.referenceId,
+    action,
+  );
+};
 
 /**
  * GET /razorpay/subscription/get
@@ -1143,8 +1250,14 @@ export const fetchSubscription = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await authorizeRazorpaySubscription(
+        ctx,
+        options,
+        ctx.query.subscriptionId,
+        "get-subscription",
+      );
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const razorpaySub = await (client.subscriptions as any).fetch(
           ctx.query.subscriptionId,
         );
@@ -1174,17 +1287,18 @@ export const createSubscriptionLink = (options: RazorpayOptions) => {
       method: "POST",
       body: subscriptionLinkBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Create subscription link",
           description: "Create a Razorpay subscription link",
           responses: { 200: { description: "Subscription link created" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const razorpaySub = await (client.subscriptions as any).create({
           plan_id: ctx.body.planId,
           total_count: ctx.body.totalCount,
@@ -1233,8 +1347,14 @@ export const fetchPendingUpdate = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await authorizeRazorpaySubscription(
+        ctx,
+        options,
+        ctx.query.subscriptionId,
+        "get-subscription",
+      );
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).pendingUpdate(
           ctx.query.subscriptionId,
         );
@@ -1273,8 +1393,14 @@ export const cancelPendingUpdate = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await authorizeRazorpaySubscription(
+        ctx,
+        options,
+        ctx.body.subscriptionId,
+        "update-subscription",
+      );
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const result = await (
           client.subscriptions as any
         ).cancelScheduledChanges(ctx.body.subscriptionId);
@@ -1313,8 +1439,14 @@ export const fetchInvoices = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await authorizeRazorpaySubscription(
+        ctx,
+        options,
+        ctx.query.subscriptionId,
+        "get-subscription",
+      );
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const invoices = await (client.invoices as any).all({
           subscription_id: ctx.query.subscriptionId,
         });
@@ -1342,17 +1474,18 @@ export const linkOffer = (options: RazorpayOptions) => {
       method: "POST",
       body: linkOfferBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Link offer",
           description: "Link an offer to a Razorpay subscription",
           responses: { 200: { description: "Offer linked" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).update(
           ctx.body.subscriptionId,
           { offer_id: ctx.body.offerId },
@@ -1381,17 +1514,18 @@ export const deleteOffer = (options: RazorpayOptions) => {
       method: "POST",
       body: deleteOfferBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Delete offer",
           description: "Remove an offer from a Razorpay subscription",
           responses: { 200: { description: "Offer deleted" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).deleteOffer(
           ctx.body.subscriptionId,
           ctx.body.offerId,
@@ -1422,17 +1556,18 @@ export const createPlan = (options: RazorpayOptions) => {
       method: "POST",
       body: createPlanBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Create plan",
           description: "Create a new Razorpay plan",
           responses: { 200: { description: "Plan created" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const plan = await (client.plans as any).create({
           period: ctx.body.period,
           interval: ctx.body.interval,
@@ -1477,7 +1612,7 @@ export const listPlans = (options: RazorpayOptions) => {
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const plans = await (client.plans as any).all();
         return ctx.json(plans);
       } catch (error: any) {
@@ -1513,7 +1648,7 @@ export const fetchPlan = (options: RazorpayOptions) => {
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const plan = await (client.plans as any).fetch(ctx.query.planId);
         return ctx.json(plan);
       } catch (error: any) {
@@ -1538,17 +1673,18 @@ export const createCustomer = (options: RazorpayOptions) => {
       method: "POST",
       body: createCustomerBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Create customer",
           description: "Create a new Razorpay customer",
           responses: { 200: { description: "Customer created" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const customer = await (client.customers as any).create({
           name: ctx.body.name,
           email: ctx.body.email,
@@ -1581,17 +1717,18 @@ export const editCustomer = (options: RazorpayOptions) => {
       method: "POST",
       body: editCustomerBodySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Edit customer",
           description: "Edit a Razorpay customer",
           responses: { 200: { description: "Customer updated" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const updateParams: Record<string, unknown> = {};
         if (ctx.body.name) updateParams.name = ctx.body.name;
         if (ctx.body.email) updateParams.email = ctx.body.email;
@@ -1626,17 +1763,18 @@ export const listCustomers = (options: RazorpayOptions) => {
     {
       method: "GET",
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "List customers",
           description: "Fetch all Razorpay customers",
           responses: { 200: { description: "Customers list" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const customers = await (client.customers as any).all();
         return ctx.json(customers);
       } catch (error: any) {
@@ -1662,17 +1800,18 @@ export const fetchCustomer = (options: RazorpayOptions) => {
       method: "GET",
       query: fetchCustomerQuerySchema,
       metadata: {
+        ...merchantAccess(options).metadata,
         openapi: {
           summary: "Fetch customer",
           description: "Fetch a Razorpay customer by ID",
           responses: { 200: { description: "Customer details" } },
         },
       },
-      use: [razorpaySessionMiddleware],
+      use: merchantAccess(options).use,
     },
     async (ctx) => {
       try {
-        const client = options.razorpayClient;
+        const client = options.razorpayClient!;
         const customer = await (client.customers as any).fetch(
           ctx.query.customerId,
         );
@@ -1731,13 +1870,18 @@ export const razorpayWebhook = (options: RazorpayOptions) => {
         );
       }
 
-      // Get raw body
+      // Fail closed: HMAC must verify against the exact raw body bytes.
+      if (!ctx.request) {
+        throw createAPIError("BAD_REQUEST", RAZORPAY_ERROR_CODES.WEBHOOK_ERROR);
+      }
       let rawBody: string;
       try {
-        rawBody = await ctx.request!.text();
+        rawBody = await ctx.request.text();
       } catch {
-        // If body was already consumed, try to get it from ctx.body
-        rawBody = JSON.stringify(ctx.body);
+        throw createAPIError(
+          "BAD_REQUEST",
+          RAZORPAY_ERROR_CODES.FAILED_TO_VERIFY_WEBHOOK,
+        );
       }
 
       if (!verifyRazorpayWebhookSignature(rawBody, signature, webhookSecret)) {
@@ -1754,10 +1898,8 @@ export const razorpayWebhook = (options: RazorpayOptions) => {
         throw createAPIError("BAD_REQUEST", RAZORPAY_ERROR_CODES.WEBHOOK_ERROR);
       }
 
-      // Call optional generic event handler
       await options.onEvent?.(event);
 
-      // Route to specific handler
       switch (event.event) {
         case "subscription.authenticated":
           await onSubscriptionAuthenticated(ctx, options, event);
@@ -1788,6 +1930,39 @@ export const razorpayWebhook = (options: RazorpayOptions) => {
           break;
         case "subscription.cancelled":
           await onSubscriptionCancelled(ctx, options, event);
+          break;
+        case "subscription.offer_updated":
+          await onSubscriptionOfferUpdated(ctx, options, event);
+          break;
+        case "payment.authorized":
+          await onPaymentAuthorized(ctx, options, event);
+          break;
+        case "payment.captured":
+          await onPaymentCaptured(ctx, options, event);
+          break;
+        case "payment.failed":
+          await onPaymentFailed(ctx, options, event);
+          break;
+        case "order.paid":
+          await onOrderPaid(ctx, options, event);
+          break;
+        case "refund.created":
+          await onRefundCreated(ctx, options, event);
+          break;
+        case "refund.processed":
+          await onRefundProcessed(ctx, options, event);
+          break;
+        case "refund.failed":
+          await onRefundFailed(ctx, options, event);
+          break;
+        case "invoice.paid":
+          await onInvoicePaid(ctx, options, event);
+          break;
+        case "invoice.partially_paid":
+          await onInvoicePartiallyPaid(ctx, options, event);
+          break;
+        case "invoice.expired":
+          await onInvoiceExpired(ctx, options, event);
           break;
         default:
           ctx.context.logger.info(

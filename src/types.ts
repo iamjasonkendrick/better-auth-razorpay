@@ -233,6 +233,62 @@ export interface Subscription {
   renewedAt?: Date | undefined;
 }
 
+export interface RazorpayPaymentEntity {
+  id: string;
+  entity: "payment";
+  amount: number;
+  currency: string;
+  status: string;
+  order_id?: string | null;
+  invoice_id?: string | null;
+  method?: string;
+  captured?: boolean;
+  email?: string | null;
+  contact?: string | null;
+  notes?: Record<string, string | number | null>;
+  error_code?: string | null;
+  error_description?: string | null;
+  created_at?: number;
+}
+
+export interface RazorpayOrderEntity {
+  id: string;
+  entity: "order";
+  amount: number;
+  amount_paid?: number;
+  amount_due?: number;
+  currency: string;
+  receipt?: string | null;
+  status: string;
+  attempts?: number;
+  notes?: Record<string, string | number | null>;
+  created_at?: number;
+}
+
+export interface RazorpayRefundEntity {
+  id: string;
+  entity: "refund";
+  amount?: number | null;
+  currency: string;
+  payment_id: string;
+  status: string;
+  notes?: Record<string, string | number | null>;
+  created_at?: number;
+}
+
+export interface RazorpayInvoiceEntity {
+  id: string;
+  entity: "invoice";
+  status: string;
+  customer_id?: string | null;
+  order_id?: string | null;
+  payment_id?: string | null;
+  amount?: number;
+  currency?: string;
+  notes?: Record<string, string | number | null>;
+  created_at?: number;
+}
+
 /**
  * Razorpay webhook event payload structure
  */
@@ -246,7 +302,16 @@ export interface RazorpayWebhookEvent {
       entity: RazorpaySubscriptionEntity;
     };
     payment?: {
-      entity: Record<string, unknown>;
+      entity: RazorpayPaymentEntity;
+    };
+    order?: {
+      entity: RazorpayOrderEntity;
+    };
+    refund?: {
+      entity: RazorpayRefundEntity;
+    };
+    invoice?: {
+      entity: RazorpayInvoiceEntity;
     };
   };
   created_at: number;
@@ -449,9 +514,44 @@ export type SubscriptionOptions = {
 
 export interface RazorpayOptions {
   /**
-   * Razorpay Client instance
+   * Razorpay Client instance. If omitted, `keyId` and `keySecret` are used
+   * to create one internally.
    */
-  razorpayClient: InstanceType<typeof Razorpay>;
+  razorpayClient?: InstanceType<typeof Razorpay> | undefined;
+  /**
+   * Razorpay key id. Keep this server-side.
+   */
+  keyId?: string | undefined;
+  /**
+   * Razorpay key secret. Keep this server-side. Required for Checkout payment
+   * signature verification when using one-time payment endpoints.
+   */
+  keySecret?: string | undefined;
+  /**
+   * Default currency used when createOrder omits one.
+   *
+   * @default "INR"
+   */
+  defaultCurrency?: string | undefined;
+  /**
+   * Authorize HTTP access to merchant/admin Razorpay APIs (refunds, invoices,
+   * transfers, items, customer bank accounts, etc.).
+   *
+   * - **Not set:** those endpoints are `SERVER_ONLY` (`auth.api.*` only).
+   * - **Set:** endpoints are mounted over HTTP for sessions that pass this check.
+   *
+   * Use this for admin dashboards with React hooks — never expose merchant APIs
+   * to every signed-in user.
+   */
+  authorizeAdmin?:
+    | ((
+        data: {
+          user: User & Record<string, any>;
+          session: Session & Record<string, any>;
+        },
+        ctx: GenericEndpointContext,
+      ) => Promise<boolean>)
+    | undefined;
   /**
    * Razorpay Webhook Secret
    *
@@ -546,6 +646,66 @@ export interface RazorpayOptions {
    * A callback to run after a Razorpay webhook event is received
    */
   onEvent?: ((event: RazorpayWebhookEvent) => Promise<void>) | undefined;
+  onPaymentAuthorized?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        payment: RazorpayPaymentEntity;
+      }) => Promise<void>)
+    | undefined;
+  onPaymentCaptured?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        payment: RazorpayPaymentEntity;
+      }) => Promise<void>)
+    | undefined;
+  onPaymentFailed?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        payment: RazorpayPaymentEntity;
+      }) => Promise<void>)
+    | undefined;
+  onOrderPaid?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        order: RazorpayOrderEntity;
+      }) => Promise<void>)
+    | undefined;
+  onRefundCreated?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        refund: RazorpayRefundEntity;
+      }) => Promise<void>)
+    | undefined;
+  onRefundProcessed?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        refund: RazorpayRefundEntity;
+      }) => Promise<void>)
+    | undefined;
+  onRefundFailed?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        refund: RazorpayRefundEntity;
+      }) => Promise<void>)
+    | undefined;
+  onInvoicePaid?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        invoice: RazorpayInvoiceEntity;
+      }) => Promise<void>)
+    | undefined;
+  onInvoicePartiallyPaid?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        invoice: RazorpayInvoiceEntity;
+      }) => Promise<void>)
+    | undefined;
+  onInvoiceExpired?:
+    | ((data: {
+        event: RazorpayWebhookEvent;
+        invoice: RazorpayInvoiceEntity;
+      }) => Promise<void>)
+    | undefined;
   /**
    * Schema for the razorpay plugin
    */
@@ -555,3 +715,152 @@ export interface RazorpayOptions {
       >
     | undefined;
 }
+
+export type RazorpayNotes = Record<string, string | number | null>;
+
+export type CreateRazorpayOrderInput = {
+  amount: number;
+  currency?: string | undefined;
+  receipt?: string | undefined;
+  notes?: RazorpayNotes | undefined;
+  partialPayment?: boolean | undefined;
+  firstPaymentMinAmount?: number | undefined;
+  /**
+   * Whether to auto-capture the payment at authorization time.
+   * `false` requires manual capture via `/razorpay/payment/capture`.
+   */
+  paymentCapture?: boolean | undefined;
+  referenceId?: string | undefined;
+};
+
+export type VerifyRazorpayPaymentInput = {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+  expectedAmount?: number | undefined;
+};
+
+export type RazorpayOrderResponse = {
+  id: string;
+  entity: string;
+  amount: number;
+  amountPaid: number;
+  amountDue: number;
+  currency: string;
+  receipt: string | null;
+  status: string;
+  attempts: number;
+  notes: RazorpayNotes;
+  createdAt: number;
+};
+
+export type RazorpayPaymentResponse = {
+  id: string;
+  entity: string;
+  amount: number;
+  currency: string;
+  status: string;
+  orderId: string | null;
+  invoiceId: string | null;
+  method: string;
+  captured: boolean;
+  amountRefunded: number;
+  refundStatus: string | null;
+  email: string | null;
+  contact: string | null;
+  notes: RazorpayNotes;
+  errorCode: string | null;
+  errorDescription: string | null;
+  createdAt: number;
+};
+
+export type RazorpayRefundResponse = {
+  id: string;
+  entity: string;
+  amount: number | null;
+  currency: string;
+  paymentId: string;
+  receipt: string | null;
+  status: string;
+  notes: RazorpayNotes;
+  createdAt: number;
+  speedRequested: string | null;
+  speedProcessed: string | null;
+};
+
+export type RazorpayOrderListResponse = {
+  entity: string;
+  count: number;
+  items: RazorpayOrderResponse[];
+};
+
+export type RazorpayPaymentListResponse = {
+  entity: string;
+  count: number;
+  items: RazorpayPaymentResponse[];
+};
+
+export type RazorpayRefundListResponse = {
+  entity: string;
+  count: number;
+  items: RazorpayRefundResponse[];
+};
+
+export type CreateRazorpayTransferItem = {
+  account: string;
+  amount: number;
+  currency: string;
+  notes?: RazorpayNotes | undefined;
+  onHold?: boolean | undefined;
+  onHoldUntil?: number | undefined;
+  linkedAccountNotes?: string[] | undefined;
+};
+
+export type RazorpayTransferResponse = {
+  id: string;
+  entity: string;
+  amount: number;
+  currency: string;
+  status: string;
+  settlementStatus: string | null;
+  source: string;
+  recipient: string;
+  amountReversed: number;
+  fee: number;
+  tax: number | null;
+  recipientSettlementId: string | null;
+  createdAt: number;
+  processedAt: number;
+  notes: RazorpayNotes;
+  error: Record<string, unknown> | null;
+};
+
+export type RazorpayReversalResponse = {
+  id: string;
+  entity: string;
+  transferId: string;
+  amount: number;
+  fee: number | null;
+  tax: number | null;
+  currency: string;
+  notes: Record<string, unknown>;
+  initiatorId: string | null;
+  customerRefundId: string | null;
+  createdAt: number;
+};
+
+export type VerifyRazorpayPaymentResponse = {
+  valid: boolean;
+  paymentStatus?: string | undefined;
+  amount?: number | undefined;
+  currency?: string | undefined;
+  orderId?: string | null | undefined;
+  reason?:
+    | "invalid_signature"
+    | "order_mismatch"
+    | "amount_mismatch"
+    | "payment_not_captured"
+    | "ownership_mismatch"
+    | string
+    | undefined;
+};

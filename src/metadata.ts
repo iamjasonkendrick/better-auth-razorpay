@@ -75,6 +75,42 @@ export const customerNotes = {
 };
 
 /**
+ * Order / one-time payment notes — ownership binding for checkout.
+ */
+export const orderNotes = {
+  keys: {
+    userId: "userId",
+    referenceId: "referenceId",
+  } as const,
+
+  set(
+    internalFields: { userId: string; referenceId?: string },
+    ...userNotes: (RazorpayNotes | undefined)[]
+  ): RazorpayNotes {
+    const internal: RazorpayNotes = { userId: internalFields.userId };
+    if (internalFields.referenceId) {
+      internal.referenceId = internalFields.referenceId;
+    }
+    return mergeNotes(internal, ...userNotes);
+  },
+
+  get(notes: RazorpayNotes | Record<string, string | number | null> | string[] | null | undefined) {
+    if (!notes || Array.isArray(notes)) {
+      return { userId: undefined as string | undefined, referenceId: undefined as string | undefined };
+    }
+    const userId = notes.userId;
+    const referenceId = notes.referenceId;
+    return {
+      userId: userId === undefined || userId === null ? undefined : String(userId),
+      referenceId:
+        referenceId === undefined || referenceId === null
+          ? undefined
+          : String(referenceId),
+    };
+  },
+};
+
+/**
  * Subscription notes - set internal fields and extract typed fields.
  */
 export const subscriptionNotes = {

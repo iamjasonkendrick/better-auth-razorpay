@@ -55,8 +55,8 @@ describe("RAZORPAY_ERROR_CODES", () => {
     }
   });
 
-  it("has 40 error codes", () => {
-    expect(Object.keys(RAZORPAY_ERROR_CODES).length).toBe(40);
+  it("exposes a stable set of error codes", () => {
+    expect(Object.keys(RAZORPAY_ERROR_CODES).length).toBeGreaterThanOrEqual(85);
   });
 
   it("all error codes are non-empty strings", () => {

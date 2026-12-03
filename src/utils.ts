@@ -1,10 +1,11 @@
-import * as crypto from "node:crypto";
 import { APIError } from "better-auth";
 import type {
   RazorpayOptions,
   RazorpaySubscriptionStatus,
   Subscription,
 } from "./types";
+
+export { verifyRazorpayWebhookSignature } from "./signature";
 
 /**
  * Create an APIError using Better Auth's native error-code descriptor shape so
@@ -33,28 +34,6 @@ export async function getPlans(
       : subscriptionOptions.plans;
   }
   throw new Error("Subscriptions are not enabled in the Razorpay options.");
-}
-
-/**
- * Verify a Razorpay webhook signature without allowing malformed input to
- * reach crypto.timingSafeEqual with mismatched buffer lengths.
- */
-export function verifyRazorpayWebhookSignature(
-  rawBody: string,
-  signature: string,
-  webhookSecret: string,
-): boolean {
-  const expectedSignature = crypto
-    .createHmac("sha256", webhookSecret)
-    .update(rawBody)
-    .digest("hex");
-  const signatureBuffer = Buffer.from(signature, "utf8");
-  const expectedBuffer = Buffer.from(expectedSignature, "utf8");
-
-  return (
-    signatureBuffer.length === expectedBuffer.length &&
-    crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-  );
 }
 
 /**

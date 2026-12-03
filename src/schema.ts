@@ -12,34 +12,42 @@ export const subscriptions = {
       referenceId: {
         type: "string",
         required: true,
+        input: false,
       },
       razorpayCustomerId: {
         type: "string",
         required: false,
+        input: false,
       },
       razorpaySubscriptionId: {
         type: "string",
         required: false,
+        input: false,
       },
       razorpayPlanId: {
         type: "string",
         required: false,
+        input: false,
       },
       status: {
         type: "string",
         defaultValue: "created",
+        input: false,
       },
       currentStart: {
         type: "date",
         required: false,
+        input: false,
       },
       currentEnd: {
         type: "date",
         required: false,
+        input: false,
       },
       endedAt: {
         type: "date",
         required: false,
+        input: false,
       },
       quantity: {
         type: "number",
@@ -49,44 +57,54 @@ export const subscriptions = {
       totalCount: {
         type: "number",
         required: false,
+        input: false,
       },
       paidCount: {
         type: "number",
         required: false,
         defaultValue: 0,
+        input: false,
       },
       remainingCount: {
         type: "number",
         required: false,
+        input: false,
       },
       cancelledAt: {
         type: "date",
         required: false,
+        input: false,
       },
       pausedAt: {
         type: "date",
         required: false,
+        input: false,
       },
       shortUrl: {
         type: "string",
         required: false,
+        input: false,
       },
       cancelAtCycleEnd: {
         type: "boolean",
         required: false,
         defaultValue: false,
+        input: false,
       },
       billingPeriod: {
         type: "string",
         required: false,
+        input: false,
       },
       trialStart: {
         type: "date",
         required: false,
+        input: false,
       },
       trialEnd: {
         type: "date",
         required: false,
+        input: false,
       },
       metadata: {
         type: "string",
@@ -95,6 +113,7 @@ export const subscriptions = {
       renewedAt: {
         type: "date",
         required: false,
+        input: false,
       },
     },
   },
@@ -106,6 +125,7 @@ export const user = {
       razorpayCustomerId: {
         type: "string",
         required: false,
+        input: false,
       },
     },
   },
@@ -117,6 +137,7 @@ export const organization = {
       razorpayCustomerId: {
         type: "string",
         required: false,
+        input: false,
       },
     },
   },

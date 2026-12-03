@@ -1,20 +1,58 @@
-# better-auth-razorpay(Community Plugin)
+# better-auth-razorpay
 
-A comprehensive [Razorpay](https://razorpay.com) plugin for [Better Auth](https://better-auth.com) — subscriptions, customers, plans, webhooks, and organization billing out of the box.
+Full [Razorpay](https://razorpay.com) integration plugin for [Better Auth](https://better-auth.com) — subscriptions, one-time payments, invoices, refunds, customers, add-ons, items, transfers, and webhook handling — with a **security-first** API surface.
+
+> **Thank you, [Dickson Wu](https://github.com/) (SEAL & CertiK)** for privately reporting authorization issues in earlier versions and sharing a clear reproduction and patch direction. Your report helped us lock down merchant endpoints, customer-ID input, and subscription ownership checks in **2.1.0**.
+
+---
+
+## Table of Contents
+
+- [Features](#features)
+- [Security model](#security-model)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [One-time payments (Checkout)](#one-time-payments-checkout)
+- [Subscriptions](#subscriptions)
+- [Organization billing](#organization-billing)
+- [Admin / merchant APIs](#admin--merchant-apis)
+- [React hooks](#react-hooks)
+- [Webhooks](#webhooks)
+- [Database schema](#database-schema)
+- [Utilities & error codes](#utilities--error-codes)
+- [Environment variables](#environment-variables)
+- [License](#license)
 
 ---
 
 ## Features
 
-- 🔄 **Full Subscription Lifecycle** — Create, upgrade, cancel (immediate or end-of-cycle), pause, resume, restore, and query subscriptions with a single API
-- 🛡️ **Trial Abuse Prevention** — Automatically tracks trial history per user and blocks repeat free trials across plan changes
-- 👤 **Automatic Customer Sync** — Razorpay customers are created on sign-up and kept in sync whenever user details change
-- 🏢 **Organization & Seat-Based Billing** — Per-organization subscriptions with automatic seat quantity sync as members join or leave
-- 🔔 **Secure Webhook Processing** — HMAC-SHA256 verified handlers for every Razorpay subscription event with granular lifecycle callbacks
-- 📋 **Plan & Invoice Management** — Create, list, and fetch plans; retrieve invoices; link and manage promotional offers
-- ⚛️ **Pre-Built React Hooks** — Drop-in TanStack Query hooks with automatic cache invalidation for instant UI integration
-- 🧩 **Line Items & Scheduling** — Usage-based add-ons via line items and deferred plan changes with `scheduleAtPeriodEnd`
-- 🔒 **End-to-End Type Safety** — Full TypeScript coverage with typed error codes, status helpers, and IntelliSense-friendly APIs
+- **Subscriptions** — create/upgrade, cancel (now or cycle end), pause, resume, restore, update, list/get with ownership checks
+- **One-time payments** — create order, verify Checkout signature + capture status + ownership, fetch own order/payment
+- **Merchant APIs** — invoices, refunds, transfers (Route), items, add-ons, customer bank accounts/tokens, plan/customer admin
+- **Trials** — per-plan free trials with **trial abuse prevention**
+- **Organizations** — org customers, `authorizeReference`, automatic **seat sync**
+- **Webhooks** — subscription + payment/order/refund/invoice events (HMAC fail-closed on raw body)
+- **React Query hooks** — user billing + optional admin hooks
+- **Type-safe** error codes and status helpers
+
+---
+
+## Security model
+
+| Surface | How to call it |
+| ------- | -------------- |
+| Own subscription, Checkout order/verify, plan catalog | HTTP `/api/auth/*` with a **session** |
+| Capture, refund, transfers, invoices, items, add-ons, customer admin, global lists | **`auth.api.*`** by default (`SERVER_ONLY`) |
+| Same merchant APIs from an admin UI | Set **`authorizeAdmin`** + `razorpayClient({ admin: true })` |
+
+Rules of thumb:
+
+1. Never expose capture/refund/invoice-create/etc. to every signed-in user.
+2. Prefer fulfilling one-time purchases on **`order.paid`**, not only client-side verify.
+3. Billing fields like `razorpayCustomerId` are **`input: false`** — clients cannot set them via sign-up / update-user.
+4. See [SECURITY.md](./SECURITY.md) for reporting and post-upgrade checks.
 
 ---
 
@@ -22,27 +60,38 @@ A comprehensive [Razorpay](https://razorpay.com) plugin for [Better Auth](https:
 
 ```bash
 npm install better-auth-razorpay razorpay
+# peer: better-auth >= 1.7
+# optional for hooks: @tanstack/react-query react
 ```
 
-## Quick Start
+```bash
+pnpm add better-auth-razorpay razorpay
+# or
+yarn add better-auth-razorpay razorpay
+# or
+bun add better-auth-razorpay razorpay
+```
 
-### 1. Server Setup
+---
+
+## Quick start
+
+### 1. Server
+
+Provide either a Razorpay SDK instance **or** `keyId` + `keySecret` (`keySecret` is required for Checkout `verify-payment`):
 
 ```ts
 import { betterAuth } from "better-auth";
 import { razorpay } from "better-auth-razorpay";
-import Razorpay from "razorpay";
-
-const razorpayClient = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
-});
 
 export const auth = betterAuth({
+  // database, etc.
   plugins: [
     razorpay({
-      razorpayClient,
+      keyId: process.env.RAZORPAY_KEY_ID!,
+      keySecret: process.env.RAZORPAY_KEY_SECRET!,
       razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET!,
+      defaultCurrency: "INR",
       createCustomerOnSignUp: true,
 
       subscription: {
@@ -50,62 +99,67 @@ export const auth = betterAuth({
         plans: [
           {
             planId: "plan_XXXXXXXXXX",
+            annualPlanId: "plan_YYYYYYYYYY",
             name: "pro",
             totalCount: 12,
-          },
-          {
-            planId: "plan_YYYYYYYYYY",
-            annualPlanId: "plan_ZZZZZZZZZZ",
-            name: "enterprise",
-            totalCount: 1,
-            quantity: 1, // seat-based
+            freeTrial: { days: 7 },
           },
         ],
-
-        onSubscriptionActivated: async ({ subscription, plan, event }) => {
-          console.log(`Subscription activated: ${subscription.id}`);
+        onSubscriptionActivated: async ({ subscription, plan }) => {
+          console.log("activated", subscription.id, plan.name);
         },
+      },
+
+      onOrderPaid: async ({ order }) => {
+        // Fulfill one-time purchases here
+        console.log("order.paid", order.id);
       },
     }),
   ],
 });
 ```
 
-### 2. Client Setup
+Mount Better Auth (includes plugin routes):
+
+```ts
+// Next.js App Router example
+import { auth } from "@/lib/auth";
+
+export const { GET, POST } = auth.handler;
+// or: app.all("/api/auth/*", auth.handler)
+```
+
+### 2. Client
 
 ```ts
 import { createAuthClient } from "better-auth/client";
 import { razorpayClient } from "better-auth-razorpay/client";
 
-export const client = createAuthClient({
+export const authClient = createAuthClient({
   plugins: [
     razorpayClient({
       subscription: true,
+      // admin: true  // only if server has authorizeAdmin
     }),
   ],
 });
 ```
 
-### 3. Webhook Endpoint
+### 3. Webhooks
 
-Register your webhook URL in the [Razorpay Dashboard](https://dashboard.razorpay.com/app/webhooks):
+In the [Razorpay Dashboard](https://dashboard.razorpay.com/app/webhooks) set:
 
 ```
 https://your-domain.com/api/auth/razorpay/webhook
 ```
 
-Select the following events:
+Enable at least:
 
-- `subscription.authenticated`
-- `subscription.activated`
-- `subscription.charged`
-- `subscription.pending`
-- `subscription.halted`
-- `subscription.cancelled`
-- `subscription.completed`
-- `subscription.paused`
-- `subscription.resumed`
-- `subscription.updated`
+- `subscription.authenticated`, `activated`, `charged`, `pending`, `halted`, `cancelled`, `completed`, `paused`, `resumed`, `updated`, `offer_updated`
+- `payment.authorized`, `payment.captured`, `payment.failed`
+- `order.paid`
+- `refund.created`, `refund.processed`, `refund.failed`
+- `invoice.paid`, `invoice.partially_paid`, `invoice.expired`
 
 ---
 
@@ -113,531 +167,469 @@ Select the following events:
 
 ### `RazorpayOptions`
 
-| Option                    | Type                  | Required | Description                                         |
-| ------------------------- | --------------------- | -------- | --------------------------------------------------- |
-| `razorpayClient`          | `Razorpay`            | ✅       | Razorpay SDK instance                               |
-| `razorpayWebhookSecret`   | `string`              | ✅       | Webhook secret for HMAC-SHA256 verification         |
-| `createCustomerOnSignUp`  | `boolean`             | ❌       | Auto-create Razorpay customer when a user registers |
-| `onCustomerCreate`        | `function`            | ❌       | Callback after customer creation                    |
-| `getCustomerCreateParams` | `function`            | ❌       | Customize Razorpay customer creation params         |
-| `subscription`            | `SubscriptionOptions` | ❌       | Subscription configuration (see below)              |
-| `organization`            | `OrganizationOptions` | ❌       | Organization billing configuration (see below)      |
-| `onEvent`                 | `function`            | ❌       | Callback for all incoming webhook events            |
-| `schema`                  | `object`              | ❌       | Custom schema overrides                             |
+| Option | Required | Description |
+| ------ | -------- | ----------- |
+| `razorpayClient` | ❌\* | Pre-built `razorpay` SDK instance |
+| `keyId` / `keySecret` | ❌\* | Build client internally; `keySecret` needed for verify-payment |
+| `razorpayWebhookSecret` | ✅ | HMAC secret for webhooks |
+| `defaultCurrency` | ❌ | Default `"INR"` |
+| `createCustomerOnSignUp` | ❌ | Create/link Razorpay customer on sign-up |
+| `getCustomerCreateParams` / `onCustomerCreate` | ❌ | Customize user customer creation |
+| `subscription` | ❌ | Subscription plans + lifecycle callbacks |
+| `organization` | ❌ | Org billing (needs Better Auth organization plugin) |
+| `authorizeAdmin` | ❌ | Unlock merchant HTTP for admin sessions |
+| `onEvent` | ❌ | Called for every verified webhook |
+| `onPaymentAuthorized` / `Captured` / `Failed` | ❌ | Payment webhooks |
+| `onOrderPaid` | ❌ | Order paid webhook |
+| `onRefundCreated` / `Processed` / `Failed` | ❌ | Refund webhooks |
+| `onInvoicePaid` / `PartiallyPaid` / `Expired` | ❌ | Invoice webhooks |
+| `schema` | ❌ | Schema overrides |
 
-### `SubscriptionOptions`
+\*Provide **either** `razorpayClient` **or** both `keyId` and `keySecret`.
 
-Enable subscriptions by setting `subscription.enabled: true`:
+### Pre-built client
+
+```ts
+import Razorpay from "razorpay";
+
+razorpay({
+  razorpayClient: new Razorpay({
+    key_id: process.env.RAZORPAY_KEY_ID!,
+    key_secret: process.env.RAZORPAY_KEY_SECRET!,
+  }),
+  keySecret: process.env.RAZORPAY_KEY_SECRET!, // still needed for verify-payment
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET!,
+});
+```
+
+### Plans
 
 ```ts
 subscription: {
   enabled: true,
-  plans: [...],
-
-  // Optional settings
+  plans: [
+    {
+      planId: "plan_monthly_100",
+      annualPlanId: "plan_annual_100",
+      name: "pro",
+      group: "default",
+      totalCount: 12,
+      quantity: 1, // seat-based when org plugin is used
+      limits: { seats: 5 },
+      freeTrial: {
+        days: 7,
+        onTrialStart: async (subscription) => {},
+        onTrialEnd: async ({ subscription }, ctx) => {},
+      },
+    },
+  ],
   requireEmailVerification: false,
-  authorizeReference: async ({ user, referenceId, action }) => true,
-  getSubscriptionCreateParams: async ({ user, plan }) => ({}),
-
-  // Lifecycle callbacks
-  onSubscriptionActivated: async ({ event, razorpaySubscription, subscription, plan }) => {},
-  onSubscriptionRenewed: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionAuthenticated: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionCharged: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionCancelled: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionPaused: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionResumed: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionHalted: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionPending: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionCompleted: async ({ event, razorpaySubscription, subscription }) => {},
-  onSubscriptionUpdated: async ({ event, razorpaySubscription, subscription }) => {},
+  authorizeReference: async ({ user, referenceId, action }) => {
+    // Return true if this user may act on referenceId (e.g. org membership)
+    return true;
+  },
 }
 ```
 
-### Plan Configuration
-
-```ts
-type RazorpayPlan = {
-  planId: string; // Razorpay plan ID (e.g., "plan_XXXXXXXXXX")
-  name: string; // Plan name used internally
-  annualPlanId?: string; // Optional annual plan ID for yearly billing
-  totalCount?: number; // Number of billing cycles
-  quantity?: number; // Seat-based billing quantity
-  group?: string; // Group name for multi-plan subscriptions
-  limits?: Record<string, unknown>; // Plan-specific metadata
-  freeTrial?: {
-    days: number; // Free trial duration in days
-    onTrialStart?: (subscription) => Promise<void>;
-    onTrialEnd?: ({ subscription }, ctx) => Promise<void>;
-  };
-};
-```
-
 ---
 
-## API Endpoints
+## One-time payments (Checkout)
 
-### Subscription Endpoints
+### Flow
 
-> These endpoints are only available when `subscription.enabled` is `true`.
-
-| Method | Path                    | Description                           |
-| ------ | ----------------------- | ------------------------------------- |
-| `POST` | `/subscription/upgrade` | Create or upgrade a subscription      |
-| `POST` | `/subscription/cancel`  | Cancel an active subscription         |
-| `POST` | `/subscription/pause`   | Pause an active subscription          |
-| `POST` | `/subscription/resume`  | Resume a paused subscription          |
-| `GET`  | `/subscription/list`    | List subscriptions for user/reference |
-| `POST` | `/subscription/update`  | Update subscription (plan, quantity)  |
-| `POST` | `/subscription/restore` | Restore pending-cancellation sub      |
-| `GET`  | `/subscription/get`     | Get a subscription by local DB ID     |
-
-### Razorpay-Specific Endpoints
-
-| Method | Path                                    | Description                         |
-| ------ | --------------------------------------- | ----------------------------------- |
-| `GET`  | `/razorpay/subscription/get`            | Fetch subscription by Razorpay ID   |
-| `POST` | `/razorpay/subscription-link`           | Create a subscription link          |
-| `GET`  | `/razorpay/subscription/pending-update` | Get pending update details          |
-| `POST` | `/razorpay/subscription/cancel-update`  | Cancel a pending update             |
-| `GET`  | `/razorpay/subscription/invoices`       | Fetch subscription invoices         |
-| `POST` | `/razorpay/subscription/link-offer`     | Link an offer to a subscription     |
-| `POST` | `/razorpay/subscription/delete-offer`   | Unlink an offer from a subscription |
-
-### Plan Endpoints
-
-| Method | Path                    | Description                |
-| ------ | ----------------------- | -------------------------- |
-| `POST` | `/razorpay/plan/create` | Create a new Razorpay plan |
-| `GET`  | `/razorpay/plan/list`   | List all Razorpay plans    |
-| `GET`  | `/razorpay/plan/get`    | Fetch a plan by ID         |
-
-### Customer Endpoints
-
-| Method | Path                        | Description                |
-| ------ | --------------------------- | -------------------------- |
-| `POST` | `/razorpay/customer/create` | Create a Razorpay customer |
-| `POST` | `/razorpay/customer/edit`   | Edit customer details      |
-| `GET`  | `/razorpay/customer/list`   | List all customers         |
-| `GET`  | `/razorpay/customer/get`    | Fetch a customer by ID     |
-
-### Webhook
-
-| Method | Path                | Description               |
-| ------ | ------------------- | ------------------------- |
-| `POST` | `/razorpay/webhook` | Razorpay webhook receiver |
-
----
-
-## Usage Examples
-
-### Upgrade Subscription
+1. Authenticated client calls **`create-order`** (plugin stamps `notes.userId`).
+2. Open Razorpay Checkout with `order_id` + your public `key_id`.
+3. On success, call **`verify-payment`** (HMAC + fetch payment + must be `captured` + order ownership).
+4. **Also** fulfill on webhook **`order.paid`**.
 
 ```ts
-// Client-side
-const { data } = await client.subscription.upgrade({
-  plan: "pro",
+// 1) Create order (session required)
+const { data: order } = await authClient.createOrder({
+  amount: 50000, // paise
+  currency: "INR",
+  receipt: "receipt_001",
+  notes: { cartId: "cart_123" }, // userId cannot be spoofed
+  paymentCapture: true, // false = authorize now, capture later via admin API
 });
 
-// Annual plan
-const { data } = await client.subscription.upgrade({
+// 2) Checkout (browser) — use order.id + RAZORPAY_KEY_ID
+
+// 3) Verify
+const { data: result } = await authClient.verifyPayment({
+  razorpayOrderId: order.id,
+  razorpayPaymentId: paymentId,
+  razorpaySignature: signature,
+  expectedAmount: 50000,
+});
+
+if (result.valid) {
+  // safe to show success UI; durable fulfillment → onOrderPaid webhook
+}
+```
+
+### User-facing payment HTTP endpoints
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `POST` | `/razorpay/create-order` | Create order; forces ownership notes |
+| `POST` | `/razorpay/verify-payment` | Signature + status + ownership |
+| `GET` | `/razorpay/order?orderId=` | Fetch **own** order |
+| `GET` | `/razorpay/payment?paymentId=` | Fetch **own** payment |
+
+Manual capture / refunds are **merchant** APIs (see below).
+
+---
+
+## Subscriptions
+
+### HTTP endpoints (`subscription.enabled: true`)
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `POST` | `/subscription/upgrade` | Create or upgrade |
+| `POST` | `/subscription/cancel` | Cancel now or at cycle end |
+| `POST` | `/subscription/pause` | Pause |
+| `POST` | `/subscription/resume` | Resume |
+| `POST` | `/subscription/restore` | Undo pending cycle-end cancel |
+| `POST` | `/subscription/update` | Update plan/quantity (planId allowlisted) |
+| `GET` | `/subscription/list` | List local subscriptions |
+| `GET` | `/subscription/get` | Get by **local** id (ownership checked) |
+
+### Owner-checked Razorpay proxy endpoints
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `GET` | `/razorpay/subscription/get` | By Razorpay subscription id |
+| `GET` | `/razorpay/subscription/pending-update` | Pending update |
+| `POST` | `/razorpay/subscription/cancel-update` | Cancel pending update |
+| `GET` | `/razorpay/subscription/invoices` | Invoices for that subscription |
+
+### Plan catalog (session)
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `GET` | `/razorpay/plan/list` | List plans |
+| `GET` | `/razorpay/plan/get` | Fetch plan |
+
+### Examples
+
+```ts
+await authClient.subscription.upgrade({
   plan: "pro",
   annual: true,
+  lineItems: [{ item_id: "item_xxx", quantity: 2 }],
+  scheduleAtPeriodEnd: true,
+  metadata: { team: "engineering" },
 });
 
-// With add-on line items (usage-based billing)
-const { data } = await client.subscription.upgrade({
-  plan: "pro",
-  lineItems: [
-    { item_id: "item_XXXXXXX", quantity: 5 },
+await authClient.subscription.cancel({ cancelAtCycleEnd: true });
+await authClient.subscription.pause({});
+await authClient.subscription.resume({});
+
+const { data: list } = await authClient.subscription.list({});
+const { data: sub } = await authClient.subscription.get({
+  query: { subscriptionId: "local_id" },
+});
+```
+
+### Free trials
+
+```ts
+freeTrial: {
+  days: 14,
+  onTrialStart: async (subscription) => {},
+  onTrialEnd: async ({ subscription }, ctx) => {},
+}
+```
+
+If a user has ever had `trialStart` on a subscription, they are **not** eligible for another free trial.
+
+### Status lifecycle
+
+| Status | Meaning |
+| ------ | ------- |
+| `created` | Created, awaiting auth |
+| `authenticated` | Authorized, awaiting first charge |
+| `active` | Charging normally |
+| `pending` | Payment retry |
+| `halted` | Retries exhausted |
+| `paused` | Paused |
+| `cancelled` / `completed` / `expired` | Terminal |
+
+---
+
+## Organization billing
+
+Requires the Better Auth [organization plugin](https://www.better-auth.com/docs/plugins/organization).
+
+```ts
+import { organization } from "better-auth/plugins";
+
+betterAuth({
+  plugins: [
+    organization(),
+    razorpay({
+      keyId: "...",
+      keySecret: "...",
+      razorpayWebhookSecret: "...",
+      organization: {
+        enabled: true,
+        getCustomerCreateParams: async (org) => ({ name: org.name }),
+        onCustomerCreate: async ({ razorpayCustomer, organization }) => {},
+      },
+      subscription: {
+        enabled: true,
+        plans: [{ planId: "plan_TEAM", name: "team", quantity: 1 }],
+        authorizeReference: async ({ user, referenceId, action }) => {
+          // Verify user can bill this org
+          return true;
+        },
+      },
+    }),
   ],
 });
-
-// Schedule plan change at end of billing period (avoid mid-cycle proration)
-const { data } = await client.subscription.upgrade({
-  plan: "enterprise",
-  scheduleAtPeriodEnd: true,
-});
 ```
 
-### Cancel Subscription
-
 ```ts
-// Cancel immediately
-await client.subscription.cancel({});
-
-// Cancel at end of billing cycle
-await client.subscription.cancel({
-  cancelAtCycleEnd: true,
-});
-```
-
-### Pause / Resume
-
-```ts
-await client.subscription.pause({});
-await client.subscription.resume({});
-```
-
-### List & Get Subscriptions
-
-```ts
-// List all subscriptions
-const { data: subscriptions } = await client.subscription.list({});
-
-// Get specific subscription by its local DB ID
-const { data: sub } = await client.subscription.get({
-  query: { subscriptionId: "local_sub_id" }
-});
-```
-
-### Organization Subscription
-
-```ts
-// Subscribe on behalf of an organization
-const { data } = await client.subscription.upgrade({
-  plan: "enterprise",
+await authClient.subscription.upgrade({
+  plan: "team",
   referenceId: "org_123",
   customerType: "organization",
 });
 ```
 
-### React Hooks (TanStack Query)
+Automatic behavior:
 
-The plugin exports a full suite of TanStack query/mutation hooks under `better-auth-razorpay/react`. Simply install `@tanstack/react-query` and import them:
-
-```tsx
-import { 
-  useSubscription, 
-  useSubscriptionList, 
-  useUpgradeSubscription, 
-  useSubscriptionStatus 
-} from "better-auth-razorpay/react";
-
-function Billing() {
-  const { data: subscriptions, isLoading } = useSubscriptionList(authClient);
-  const { mutate: upgrade } = useUpgradeSubscription(authClient);
-  
-  const status = useSubscriptionStatus(subscriptions?.[0]);
-
-  if (status.isTrialing) return <p>You are on a free trial!</p>;
-  
-  return <button onClick={() => upgrade({ plan: "pro" })}>Upgrade</button>
-}
-```
+- Lazy org Razorpay customer + `razorpayCustomerId` on organization
+- Sync org name to Razorpay customer
+- Block deleting orgs with active subscriptions
+- Sync seat `quantity` when members join/leave/accept invites
 
 ---
 
-## Organization Integration
+## Admin / merchant APIs
 
-Enable organization-level billing by adding the `organization` option. This requires the Better Auth [Organization plugin](https://www.better-auth.com/docs/plugins/organization).
+### Default: server-only
+
+Call from trusted server code (Route Handlers, Server Actions, workers):
 
 ```ts
-razorpay({
-  razorpayClient,
-  razorpayWebhookSecret: "...",
+import { auth } from "@/lib/auth";
+import { headers } from "next/headers";
 
-  organization: {
-    enabled: true,
-    getCustomerCreateParams: async (organization, ctx) => ({
-      name: organization.name,
-      email: `billing@${organization.slug}.com`,
-    }),
-    onCustomerCreate: async ({ razorpayCustomer, organization }) => {
-      console.log(`Org customer created: ${razorpayCustomer.id}`);
-    },
-  },
+await auth.api.refundPayment({
+  headers: await headers(),
+  body: { paymentId: "pay_123", amount: 50000 },
+});
 
-  subscription: {
-    enabled: true,
-    plans: [
-      {
-        planId: "plan_TEAM",
-        name: "team",
-        quantity: 1, // seat-based
-      },
-    ],
-    authorizeReference: async ({ user, referenceId, action }) => {
-      // Check if user has permission to manage org subscriptions
-      return true;
-    },
+await auth.api.createInvoice({
+  headers: await headers(),
+  body: {
+    description: "Consulting",
+    customer_id: "cust_xxx",
+    line_items: [{ name: "Hours", amount: 100000, currency: "INR", quantity: 1 }],
   },
 });
 ```
 
-### What the organization integration does automatically:
+### Unlock HTTP for admin UIs
 
-- **Syncs organization name** to Razorpay customer when the org is updated
-- **Creates the organization customer lazily** on its first subscription and persists the Razorpay customer ID
-- **Blocks deletion** of organizations with active subscriptions
-- **Syncs seat count** when members are added/removed/accept invitations
-- Adds `razorpayCustomerId` field to the `organization` table
+```ts
+// server
+razorpay({
+  // ...
+  authorizeAdmin: async ({ user }) => user.role === "admin",
+});
 
----
-
-## Database Schema
-
-The plugin automatically extends your database with the following tables/fields:
-
-### `user` table (extended)
-
-| Field                | Type      | Description          |
-| -------------------- | --------- | -------------------- |
-| `razorpayCustomerId` | `string?` | Razorpay customer ID |
-
-### `subscription` table (new)
-
-| Field                    | Type       | Description                                |
-| ------------------------ | ---------- | ------------------------------------------ |
-| `id`                     | `string`   | Primary key                                |
-| `plan`                   | `string`   | Plan name                                  |
-| `referenceId`            | `string`   | User ID or organization ID                 |
-| `razorpayCustomerId`     | `string?`  | Razorpay customer ID                       |
-| `razorpaySubscriptionId` | `string?`  | Razorpay subscription ID                   |
-| `razorpayPlanId`         | `string?`  | Razorpay plan ID                           |
-| `status`                 | `string`   | Subscription status (default: `"created"`) |
-| `currentStart`           | `date?`    | Current billing cycle start                |
-| `currentEnd`             | `date?`    | Current billing cycle end                  |
-| `endedAt`                | `date?`    | When subscription ended                    |
-| `quantity`               | `number?`  | Seat quantity (default: `1`)               |
-| `totalCount`             | `number?`  | Total billing cycles                       |
-| `paidCount`              | `number?`  | Completed billing cycles (default: `0`)    |
-| `remainingCount`         | `number?`  | Remaining billing cycles                   |
-| `cancelledAt`            | `date?`    | Cancellation timestamp                     |
-| `pausedAt`               | `date?`    | Pause timestamp                            |
-| `shortUrl`               | `string?`  | Payment authorization URL                  |
-| `cancelAtCycleEnd`       | `boolean?` | Scheduled cancellation flag                |
-| `billingPeriod`          | `string?`  | Billing period                             |
-| `trialStart`             | `date?`    | Trial period start date                    |
-| `trialEnd`               | `date?`    | Trial period end date                      |
-| `metadata`               | `string?`  | Custom JSON stringified metadata           |
-| `renewedAt`              | `date?`    | Last renewal timestamp                     |
-
-### `organization` table (extended, when enabled)
-
-| Field                | Type      | Description          |
-| -------------------- | --------- | -------------------- |
-| `razorpayCustomerId` | `string?` | Razorpay customer ID |
-
----
-
-## Subscription Status Lifecycle
-
-```mermaid
-stateDiagram-v2
-    [*] --> created
-    created --> authenticated : Customer authorizes
-    authenticated --> active : First payment success
-    active --> paused : Pause requested
-    paused --> active : Resume requested
-    active --> pending : Payment retry in progress
-    pending --> active : Retry succeeds
-    pending --> halted : All retries exhausted
-    halted --> active : Manual resolution
-    active --> cancelled : Cancellation
-    active --> completed : All cycles done
-    cancelled --> [*]
-    completed --> [*]
-    expired --> [*]
+// client
+razorpayClient({ subscription: true, admin: true });
 ```
 
-| Status          | Description                                  |
-| --------------- | -------------------------------------------- |
-| `created`       | Subscription created, awaiting authorization |
-| `authenticated` | Customer authorized, awaiting first charge   |
-| `active`        | Active and charging normally                 |
-| `pending`       | Payment retry in progress                    |
-| `halted`        | All payment retries exhausted                |
-| `paused`        | Temporarily paused                           |
-| `cancelled`     | Cancelled (immediate or end-of-cycle)        |
-| `completed`     | All billing cycles completed                 |
-| `expired`       | Subscription expired                         |
+Then admin sessions can call the same paths over HTTP / via React hooks.
+
+### Merchant API map (`auth.api.*`)
+
+| Group | Methods |
+| ----- | ------- |
+| Subscriptions | `createSubscriptionLink`, `linkOffer`, `deleteOffer`, `listRazorpaySubscriptions`, `createSubscriptionAddon` |
+| Plans / customers | `createPlan`, `createCustomer`, `editCustomer`, `listCustomers`, `fetchCustomer` |
+| Payments | `capturePayment`, `refundPayment`, `listPayments`, `editPayment` |
+| Refunds | `fetchRefund`, `listRefunds`, `editRefund` |
+| Orders | `listOrders`, `editOrder`, `listOrderPayments` |
+| Transfers (Route) | `createTransfer`, `fetchTransfer`, `listTransfers`, `editTransfer`, `reverseTransfer` |
+| Invoices | `createInvoice`, `fetchInvoice`, `editInvoice`, `listAllInvoices`, `issueInvoice`, `deleteInvoice`, `cancelInvoice`, `notifyInvoice` |
+| Items | `createItem`, `fetchItem`, `listItems`, `editItem`, `deleteItem` |
+| Add-ons | `fetchAddon`, `listAddons`, `deleteAddon` |
+| Banks / tokens | `addCustomerBankAccount`, `deleteCustomerBankAccount`, `listCustomerTokens`, `fetchCustomerToken`, `deleteCustomerToken` |
+
+### Example: transfer (Route)
+
+```ts
+await auth.api.createTransfer({
+  headers: await headers(),
+  body: {
+    paymentId: "pay_xxx",
+    transfers: [
+      { account: "acc_ABC", amount: 10000, currency: "INR" },
+      { account: "acc_XYZ", amount: 20000, currency: "INR", onHold: true },
+    ],
+  },
+});
+```
 
 ---
 
-## Utility Functions
+## React hooks
 
-Import these helpers for subscription status checks:
+Install peers: `@tanstack/react-query` and `react`.
+
+```tsx
+import {
+  useSubscriptionList,
+  useUpgradeSubscription,
+  useSubscriptionStatus,
+  useCreateOrder,
+  useVerifyPayment,
+  useRazorpayInvoiceList,
+  useRefundPayment,
+} from "better-auth-razorpay/react";
+
+function BillingPage({ authClient }) {
+  const { data: subscriptions, isLoading } = useSubscriptionList(authClient);
+  const upgrade = useUpgradeSubscription(authClient);
+  const createOrder = useCreateOrder(authClient);
+  const status = useSubscriptionStatus(subscriptions?.[0]);
+
+  if (isLoading) return null;
+  return (
+    <button onClick={() => upgrade.mutate({ plan: "pro", annual: true })}>
+      Upgrade {status.isActive ? "(active)" : ""}
+    </button>
+  );
+}
+```
+
+### Subscription hooks
+
+| Hook | Description |
+| ---- | ----------- |
+| `useSubscriptionList` | Local DB subscriptions |
+| `useSubscription` | One local subscription |
+| `useUpgradeSubscription` | Upgrade/create |
+| `useCancelSubscription` | Cancel |
+| `useUpdateSubscription` | Update |
+| `usePauseSubscription` / `useResumeSubscription` / `useRestoreSubscription` | Lifecycle |
+| `useRazorpaySubscription` | By Razorpay id |
+| `useRazorpayInvoices` | Subscription invoices |
+| `useRazorpayPlans` | Plan catalog |
+| `useSubscriptionPendingUpdate` | Pending update |
+| `useSubscriptionStatus` | Derived flags |
+| `useRazorpaySubscriptions` | All subs from Razorpay API (**admin**) |
+
+### Checkout hooks
+
+| Hook | Description |
+| ---- | ----------- |
+| `useCreateOrder` | Create order |
+| `useVerifyPayment` | Verify Checkout |
+| `useRazorpayOrder` / `useRazorpayPayment` | Owned order/payment |
+
+### Admin hooks (need `authorizeAdmin` + `admin: true`)
+
+Refunds: `useRazorpayRefundList`, `useRazorpayRefund`, `useEditRefund`, `useRefundPayment`, `useCapturePayment`  
+
+Invoices: `useRazorpayInvoiceList`, `useRazorpayInvoice`, `useCreateInvoice`, `useEditInvoice`, `useIssueInvoice`, `useDeleteInvoice`, `useCancelInvoice`, `useNotifyByInvoice`  
+
+Orders/payments: `useRazorpayOrderList`, `useRazorpayOrderPayments`, `useEditOrder`, `useRazorpayPaymentList`, `useEditPayment`  
+
+Items/add-ons: `useRazorpayItemList`, `useRazorpayItem`, `useCreateItem`, `useEditItem`, `useDeleteItem`, `useRazorpayAddonList`, `useRazorpayAddon`, `useCreateSubscriptionAddon`, `useDeleteAddon`  
+
+Customers: `useRazorpayCustomerTokens`, `useRazorpayCustomerToken`, `useAddBankAccount`, `useDeleteBankAccount`, `useDeleteToken`  
+
+Transfers: `useCreateTransfer`, `useRazorpayTransfer`, `useReverseTransfer`  
+
+Query keys are exported as `razorpayQueryKeys` for cache invalidation.
+
+---
+
+## Webhooks
+
+All events are verified with HMAC-SHA256 on the **raw request body** (fail-closed if the raw body is unavailable).
+
+| Event | Callback |
+| ----- | -------- |
+| `payment.authorized` | `onPaymentAuthorized` |
+| `payment.captured` | `onPaymentCaptured` |
+| `payment.failed` | `onPaymentFailed` |
+| `order.paid` | `onOrderPaid` |
+| `refund.created` / `processed` / `failed` | `onRefund*` |
+| `invoice.paid` / `partially_paid` / `expired` | `onInvoice*` |
+| `subscription.*` | `subscription.onSubscription*` (+ renewed on recurring charge) |
+| (all) | `onEvent` |
+
+Subscription handlers update your local `subscription` row, then call your callback.
+
+---
+
+## Database schema
+
+Applied automatically via the plugin schema (fields like `razorpayCustomerId` are **not** client-writable).
+
+### `user` (extended)
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `razorpayCustomerId` | `string?` | `input: false` |
+
+### `subscription` (when enabled)
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `plan` | `string` | Required |
+| `referenceId` | `string` | User or org id (`input: false`) |
+| `razorpayCustomerId` / `razorpaySubscriptionId` / `razorpayPlanId` | `string?` | Server-owned |
+| `status` | `string` | Default `created` |
+| `quantity`, `totalCount`, `paidCount`, `remainingCount` | numbers | |
+| `currentStart` / `currentEnd` / `trialStart` / `trialEnd` / … | dates | |
+| `shortUrl`, `cancelAtCycleEnd`, `billingPeriod`, `metadata`, `renewedAt` | … | |
+
+### `organization` (when enabled)
+
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `razorpayCustomerId` | `string?` | `input: false` |
+
+Run your usual Better Auth migrations / `npx @better-auth/cli migrate` (or generate schema) after enabling the plugin.
+
+---
+
+## Utilities & error codes
 
 ```ts
 import {
   isActive,
-  isAuthenticated,
-  isPaused,
-  isCancelled,
-  isTerminal,
   isUsable,
+  isTerminal,
   hasPaymentIssue,
-  toSubscriptionStatus,
-  timestampToDate,
+  RAZORPAY_ERROR_CODES,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayPaymentStatus,
 } from "better-auth-razorpay";
 ```
-
-| Function                    | Description                                              |
-| --------------------------- | -------------------------------------------------------- |
-| `isActive(sub)`             | Status is `"active"`                                     |
-| `isAuthenticated(sub)`      | Status is `"authenticated"`                              |
-| `isPaused(sub)`             | Status is `"paused"`                                     |
-| `isCancelled(sub)`          | Status is `"cancelled"`                                  |
-| `isTerminal(sub)`           | Status is `"cancelled"`, `"completed"`, or `"expired"`   |
-| `isUsable(sub)`             | Status is `"active"` or `"authenticated"`                |
-| `hasPaymentIssue(sub)`      | Status is `"pending"` or `"halted"`                      |
-| `toSubscriptionStatus(str)` | Convert a string to a typed `RazorpaySubscriptionStatus` |
-| `timestampToDate(ts)`       | Convert Unix timestamp (seconds) to `Date`               |
-
----
-
-## Error Codes
-
-All error codes are exported and can be used for client-side matching:
 
 ```ts
 import { RAZORPAY_ERROR_CODES } from "better-auth-razorpay/client";
 
-if (error?.code === RAZORPAY_ERROR_CODES.CUSTOMER_NOT_FOUND.code) {
-  // Handle the missing billing customer.
+if (error?.code === RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND.code) {
+  // ...
 }
 ```
 
-| Code                                   | Message                                        |
-| -------------------------------------- | ---------------------------------------------- |
-| `UNAUTHORIZED`                         | Unauthorized access                            |
-| `SUBSCRIPTION_NOT_FOUND`               | Subscription not found                         |
-| `SUBSCRIPTION_PLAN_NOT_FOUND`          | Subscription plan not found                    |
-| `ALREADY_SUBSCRIBED_PLAN`              | Already subscribed to this plan                |
-| `CUSTOMER_NOT_FOUND`                   | Razorpay customer not found                    |
-| `EMAIL_VERIFICATION_REQUIRED`          | Email verification required before subscribing |
-| `SUBSCRIPTION_NOT_ACTIVE`              | Subscription is not active                     |
-| `SUBSCRIPTION_ALREADY_CANCELLED`       | Subscription is already cancelled              |
-| `SUBSCRIPTION_ALREADY_PAUSED`          | Subscription is already paused                 |
-| `SUBSCRIPTION_NOT_PAUSED`              | Subscription is not paused                     |
-| `ORGANIZATION_HAS_ACTIVE_SUBSCRIPTION` | Cannot delete org with active subscription     |
-| `FAILED_TO_VERIFY_WEBHOOK`             | Webhook signature verification failed          |
-
-<details>
-<summary>All error codes</summary>
-
-| Code                                    | Message                                       |
-| --------------------------------------- | --------------------------------------------- |
-| `UNAUTHORIZED`                          | Unauthorized access                           |
-| `INVALID_REQUEST_BODY`                  | Invalid request body                          |
-| `SUBSCRIPTION_NOT_FOUND`                | Subscription not found                        |
-| `SUBSCRIPTION_PLAN_NOT_FOUND`           | Subscription plan not found                   |
-| `ALREADY_SUBSCRIBED_PLAN`               | You're already subscribed to this plan        |
-| `REFERENCE_ID_NOT_ALLOWED`              | Reference id is not allowed                   |
-| `CUSTOMER_NOT_FOUND`                    | Razorpay customer not found for the billing reference |
-| `UNABLE_TO_CREATE_CUSTOMER`             | Unable to create Razorpay customer            |
-| `WEBHOOK_SIGNATURE_NOT_FOUND`           | Razorpay webhook signature not found          |
-| `WEBHOOK_SECRET_NOT_FOUND`              | Razorpay webhook secret not found             |
-| `WEBHOOK_ERROR`                         | Razorpay webhook error                        |
-| `FAILED_TO_VERIFY_WEBHOOK`              | Failed to verify Razorpay webhook signature   |
-| `FAILED_TO_FETCH_PLANS`                 | Failed to fetch plans                         |
-| `EMAIL_VERIFICATION_REQUIRED`           | Email verification required                   |
-| `SUBSCRIPTION_NOT_ACTIVE`               | Subscription is not active                    |
-| `SUBSCRIPTION_ALREADY_CANCELLED`        | Subscription is already cancelled             |
-| `SUBSCRIPTION_ALREADY_PAUSED`           | Subscription is already paused                |
-| `SUBSCRIPTION_NOT_PAUSED`               | Subscription is not paused                    |
-| `ORGANIZATION_NOT_FOUND`                | Organization not found                        |
-| `ORGANIZATION_SUBSCRIPTION_NOT_ENABLED` | Organization subscription not enabled         |
-| `AUTHORIZE_REFERENCE_REQUIRED`          | authorizeReference callback required          |
-| `ORGANIZATION_HAS_ACTIVE_SUBSCRIPTION`  | Cannot delete org with active subscription    |
-| `ORGANIZATION_REFERENCE_ID_REQUIRED`    | Reference ID or activeOrganizationId required |
-| `PLAN_NOT_FOUND`                        | Razorpay plan not found                       |
-| `PLAN_CREATE_FAILED`                    | Failed to create Razorpay plan                |
-| `SUBSCRIPTION_CANCEL_FAILED`            | Failed to cancel subscription                 |
-| `SUBSCRIPTION_PAUSE_FAILED`             | Failed to pause subscription                  |
-| `SUBSCRIPTION_RESUME_FAILED`            | Failed to resume subscription                 |
-| `SUBSCRIPTION_UPDATE_FAILED`            | Failed to update subscription                 |
-| `SUBSCRIPTION_LINK_CREATE_FAILED`       | Failed to create subscription link            |
-| `INVOICE_FETCH_FAILED`                  | Failed to fetch invoices                      |
-| `OFFER_LINK_FAILED`                     | Failed to link offer                          |
-| `OFFER_DELETE_FAILED`                   | Failed to delete offer                        |
-| `CUSTOMER_EDIT_FAILED`                  | Failed to edit customer                       |
-| `PENDING_UPDATE_NOT_FOUND`              | No pending update found                       |
-| `PENDING_UPDATE_CANCEL_FAILED`          | Failed to cancel pending update               |
-
-</details>
+Error codes cover subscriptions, payments, refunds, invoices, transfers, items, add-ons, customers, banks/tokens, and admin access (`ADMIN_NOT_CONFIGURED`, `ADMIN_UNAUTHORIZED`).
 
 ---
 
-## Webhook Events
-
-The plugin automatically handles these Razorpay webhook events:
-
-| Event                        | Internal Handler              | Description                                   |
-| ---------------------------- | ----------------------------- | --------------------------------------------- |
-| `subscription.authenticated` | `onSubscriptionAuthenticated` | Customer authorized the subscription          |
-| `subscription.activated`     | `onSubscriptionActivated`     | First payment successful, subscription active |
-| `subscription.charged`       | `onSubscriptionCharged`       | Recurring payment charged successfully        |
-| `subscription.pending`       | `onSubscriptionPending`       | Payment retry in progress                     |
-| `subscription.halted`        | `onSubscriptionHalted`        | All payment retries exhausted                 |
-| `subscription.cancelled`     | `onSubscriptionCancelled`     | Subscription cancelled                        |
-| `subscription.completed`     | `onSubscriptionCompleted`     | All billing cycles completed                  |
-| `subscription.paused`        | `onSubscriptionPaused`        | Subscription paused                           |
-| `subscription.resumed`       | `onSubscriptionResumed`       | Subscription resumed                          |
-| `subscription.updated`       | `onSubscriptionUpdated`       | Plan/quantity updated                         |
-
-Each handler automatically:
-
-1. Verifies the webhook signature (HMAC-SHA256)
-2. Finds the corresponding local subscription record
-3. Updates the subscription status in your database
-4. Calls your optional lifecycle callback
-
----
-
-## Free Trials
-
-Configure free trials per plan:
-
-```ts
-plans: [
-  {
-    planId: "plan_PRO",
-    name: "pro",
-    totalCount: 12,
-    freeTrial: {
-      days: 14,
-      onTrialStart: async (subscription) => {
-        // Grant trial access
-      },
-      onTrialEnd: async ({ subscription }, ctx) => {
-        // Trial ended, first payment charged
-      },
-    },
-  },
-],
-```
-
-The plugin sets Razorpay's `start_at` parameter to defer the first charge by the configured number of trial days.
-
-**Trial Abuse Prevention:** The plugin automatically tracks `trialStart` in the local database. If a user has *ever* had a trial on any subscription, they are permanently blocked from receiving another free trial if they upgrade or resubscribe. They will be charged immediately.
-
----
-
-## Seat-Based Billing
-
-For per-seat pricing with organizations:
-
-```ts
-plans: [
-  {
-    planId: "plan_TEAM",
-    name: "team",
-    quantity: 1, // enables seat-based billing
-  },
-],
-```
-
-When `quantity` is set and the organization plugin is enabled, the plugin automatically syncs the seat count with Razorpay whenever:
-
-- A member is **added** to the organization
-- A member is **removed** from the organization
-- An invitation is **accepted**
-
----
-
-## Environment Variables
+## Environment variables
 
 ```env
 RAZORPAY_KEY_ID=rzp_test_XXXXXXXXXX
@@ -645,8 +637,18 @@ RAZORPAY_KEY_SECRET=YYYYYYYYYYYYYYYY
 RAZORPAY_WEBHOOK_SECRET=ZZZZZZZZZZZZZZZZ
 ```
 
+Use the **public** `KEY_ID` in Checkout on the client. Keep `KEY_SECRET` and `WEBHOOK_SECRET` server-only.
+
 ---
 
 ## License
 
 MIT
+
+---
+
+## Credits
+
+- Maintained by [Jason Richard Kendrick](https://github.com/iamjasonkendrick)
+- Security research & responsible disclosure: **Dickson Wu (SEAL & CertiK)** — thank you
+```

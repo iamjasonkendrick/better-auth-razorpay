@@ -1,37 +1,86 @@
 import { APIError, type BetterAuthPlugin, type User } from "better-auth";
 import type { Organization } from "better-auth/plugins/organization";
+import {
+  cancelInvoice,
+  createInvoice,
+  createItem,
+  createSubscriptionAddon,
+  deleteAddon,
+  deleteInvoice,
+  deleteItem,
+  editInvoice,
+  editItem,
+  fetchAddon,
+  fetchInvoice,
+  fetchItem,
+  issueInvoice,
+  listAddons,
+  listInvoices,
+  listItems,
+  notifyInvoice,
+} from "./catalog-routes";
+import {
+  addCustomerBankAccount,
+  deleteCustomerBankAccount,
+  deleteCustomerToken,
+  fetchCustomerToken,
+  listCustomerTokens,
+} from "./customer-extra-routes";
 import { RAZORPAY_ERROR_CODES } from "./error-codes";
 import { customerNotes } from "./metadata";
 import {
-    cancelPendingUpdate,
-    cancelSubscription,
-    createCustomer,
-    createPlan,
-    createSubscriptionLink,
-    deleteOffer,
-    editCustomer,
-    fetchCustomer,
-    fetchInvoices,
-    fetchPendingUpdate,
-    fetchPlan,
-    fetchSubscription,
-    getSubscription,
-    linkOffer,
-    listCustomers,
-    listPlans,
-    listSubscriptions,
-    pauseSubscription,
-    razorpayWebhook,
-    restoreSubscription,
-    resumeSubscription,
-    updateSubscription,
-    upgradeSubscription,
+  capturePayment,
+  createOrder,
+  createTransfer,
+  editOrder,
+  editPayment,
+  editRefund,
+  editTransfer,
+  fetchOrder,
+  fetchPayment,
+  fetchRefund,
+  fetchTransfer,
+  listOrderPayments,
+  listOrders,
+  listPayments,
+  listRefunds,
+  listRazorpaySubscriptions,
+  listTransfers,
+  refundPayment,
+  reverseTransfer,
+  verifyPayment,
+} from "./payment-routes";
+import { resolveRazorpayClient } from "./razorpay";
+import {
+  cancelPendingUpdate,
+  cancelSubscription,
+  createCustomer,
+  createPlan,
+  createSubscriptionLink,
+  deleteOffer,
+  editCustomer,
+  fetchCustomer,
+  fetchInvoices,
+  fetchPendingUpdate,
+  fetchPlan,
+  fetchSubscription,
+  getSubscription,
+  linkOffer,
+  listCustomers,
+  listPlans,
+  listSubscriptions,
+  pauseSubscription,
+  razorpayWebhook,
+  restoreSubscription,
+  resumeSubscription,
+  updateSubscription,
+  upgradeSubscription,
 } from "./routes";
 import { getSchema } from "./schema";
 import type {
-    RazorpayOptions,
-    Subscription,
-    WithRazorpayCustomerId,
+  RazorpayOptions,
+  Subscription,
+  WithRazorpayCustomerId,
 } from "./types";
 import { createAPIError, getPlans, isActive } from "./utils";
 
@@ -44,41 +93,102 @@ declare module "@better-auth/core" {
 }
 
 export const razorpay = <O extends RazorpayOptions>(options: O) => {
-  const client = options.razorpayClient;
+  const resolvedClient = resolveRazorpayClient(options);
+  const resolvedOptions = {
+    ...options,
+    razorpayClient: resolvedClient,
+    defaultCurrency: options.defaultCurrency ?? "INR",
+  } as O & { razorpayClient: NonNullable<O["razorpayClient"]> };
+
+  const client = resolvedOptions.razorpayClient;
 
   const subscriptionEndpoints = {
-    upgradeSubscription: upgradeSubscription(options),
-    cancelSubscription: cancelSubscription(options),
-    pauseSubscription: pauseSubscription(options),
-    resumeSubscription: resumeSubscription(options),
-    listSubscriptions: listSubscriptions(options),
-    updateSubscription: updateSubscription(options),
-    restoreSubscription: restoreSubscription(options),
-    getSubscription: getSubscription(options),
+    upgradeSubscription: upgradeSubscription(resolvedOptions),
+    cancelSubscription: cancelSubscription(resolvedOptions),
+    pauseSubscription: pauseSubscription(resolvedOptions),
+    resumeSubscription: resumeSubscription(resolvedOptions),
+    listSubscriptions: listSubscriptions(resolvedOptions),
+    updateSubscription: updateSubscription(resolvedOptions),
+    restoreSubscription: restoreSubscription(resolvedOptions),
+    getSubscription: getSubscription(resolvedOptions),
   };
 
   const razorpaySpecificEndpoints = {
-    fetchSubscription: fetchSubscription(options),
-    createSubscriptionLink: createSubscriptionLink(options),
-    fetchPendingUpdate: fetchPendingUpdate(options),
-    cancelPendingUpdate: cancelPendingUpdate(options),
-    fetchInvoices: fetchInvoices(options),
-    linkOffer: linkOffer(options),
-    deleteOffer: deleteOffer(options),
-    createPlan: createPlan(options),
-    listPlans: listPlans(options),
-    fetchPlan: fetchPlan(options),
-    createCustomer: createCustomer(options),
-    editCustomer: editCustomer(options),
-    listCustomers: listCustomers(options),
-    fetchCustomer: fetchCustomer(options),
+    fetchSubscription: fetchSubscription(resolvedOptions),
+    createSubscriptionLink: createSubscriptionLink(resolvedOptions),
+    fetchPendingUpdate: fetchPendingUpdate(resolvedOptions),
+    cancelPendingUpdate: cancelPendingUpdate(resolvedOptions),
+    fetchInvoices: fetchInvoices(resolvedOptions),
+    linkOffer: linkOffer(resolvedOptions),
+    deleteOffer: deleteOffer(resolvedOptions),
+    createPlan: createPlan(resolvedOptions),
+    listPlans: listPlans(resolvedOptions),
+    fetchPlan: fetchPlan(resolvedOptions),
+    createCustomer: createCustomer(resolvedOptions),
+    editCustomer: editCustomer(resolvedOptions),
+    listCustomers: listCustomers(resolvedOptions),
+    fetchCustomer: fetchCustomer(resolvedOptions),
+  };
+
+  const paymentEndpoints = {
+    createOrder: createOrder(resolvedOptions),
+    verifyPayment: verifyPayment(resolvedOptions),
+    fetchOrder: fetchOrder(resolvedOptions),
+    fetchPayment: fetchPayment(resolvedOptions),
+    capturePayment: capturePayment(resolvedOptions),
+    refundPayment: refundPayment(resolvedOptions),
+    fetchRefund: fetchRefund(resolvedOptions),
+    listRefunds: listRefunds(resolvedOptions),
+    editRefund: editRefund(resolvedOptions),
+    listOrders: listOrders(resolvedOptions),
+    editOrder: editOrder(resolvedOptions),
+    listOrderPayments: listOrderPayments(resolvedOptions),
+    listPayments: listPayments(resolvedOptions),
+    editPayment: editPayment(resolvedOptions),
+    createTransfer: createTransfer(resolvedOptions),
+    fetchTransfer: fetchTransfer(resolvedOptions),
+    listTransfers: listTransfers(resolvedOptions),
+    editTransfer: editTransfer(resolvedOptions),
+    reverseTransfer: reverseTransfer(resolvedOptions),
+    listRazorpaySubscriptions: listRazorpaySubscriptions(resolvedOptions),
+  };
+
+  const catalogEndpoints = {
+    createInvoice: createInvoice(resolvedOptions),
+    fetchInvoice: fetchInvoice(resolvedOptions),
+    editInvoice: editInvoice(resolvedOptions),
+    listAllInvoices: listInvoices(resolvedOptions),
+    issueInvoice: issueInvoice(resolvedOptions),
+    deleteInvoice: deleteInvoice(resolvedOptions),
+    cancelInvoice: cancelInvoice(resolvedOptions),
+    notifyInvoice: notifyInvoice(resolvedOptions),
+    createItem: createItem(resolvedOptions),
+    fetchItem: fetchItem(resolvedOptions),
+    listItems: listItems(resolvedOptions),
+    editItem: editItem(resolvedOptions),
+    deleteItem: deleteItem(resolvedOptions),
+    createSubscriptionAddon: createSubscriptionAddon(resolvedOptions),
+    fetchAddon: fetchAddon(resolvedOptions),
+    listAddons: listAddons(resolvedOptions),
+    deleteAddon: deleteAddon(resolvedOptions),
+  };
+
+  const customerExtraEndpoints = {
+    addCustomerBankAccount: addCustomerBankAccount(resolvedOptions),
+    deleteCustomerBankAccount: deleteCustomerBankAccount(resolvedOptions),
+    listCustomerTokens: listCustomerTokens(resolvedOptions),
+    fetchCustomerToken: fetchCustomerToken(resolvedOptions),
+    deleteCustomerToken: deleteCustomerToken(resolvedOptions),
   };
 
   return {
     id: "razorpay",
     endpoints: {
-      razorpayWebhook: razorpayWebhook(options),
+      razorpayWebhook: razorpayWebhook(resolvedOptions),
       ...razorpaySpecificEndpoints,
+      ...paymentEndpoints,
+      ...catalogEndpoints,
+      ...customerExtraEndpoints,
       ...((options.subscription?.enabled
         ? subscriptionEndpoints
         : {}) as O["subscription"] extends {
@@ -338,6 +448,19 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
                       client.customers as any
                     ).fetch(user.razorpayCustomerId);
 
+                    // Refuse to sync if Razorpay notes name a different user.
+                    // Defense in depth if razorpayCustomerId was written outside
+                    // the plugin (e.g. before input: false was enforced).
+                    const notedUserId = customerNotes.get(
+                      razorpayCustomer?.notes,
+                    ).userId;
+                    if (notedUserId && notedUserId !== user.id) {
+                      ctx.context.logger.warn(
+                        `Skipping Razorpay email sync: customer ${user.razorpayCustomerId} notes userId=${notedUserId} does not match user ${user.id}`,
+                      );
+                      return;
+                    }
+
                     // Sync email if changed
                     if (razorpayCustomer.email !== user.email) {
                       await (client.customers as any).edit(
@@ -362,10 +485,18 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       };
     },
     schema: getSchema(options),
-    options: options as NoInfer<O>,
+    options: resolvedOptions as NoInfer<O>,
     $ERROR_CODES: RAZORPAY_ERROR_CODES,
   } satisfies BetterAuthPlugin;
 };
+
+export {
+  createRazorpayPaymentSignature,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayPaymentStatus,
+  verifyRazorpayWebhookSignature,
+} from "./signature";
+export { resolveRazorpayClient } from "./razorpay";
 
 export type RazorpayPlugin<O extends RazorpayOptions> = ReturnType<
   typeof razorpay<O>

@@ -44,6 +44,17 @@ describe("subscriptions schema", () => {
     expect(fields.referenceId.required).toBe(true);
   });
 
+  it("does not accept server-owned fields from client input", () => {
+    const fields = subscriptions.subscription.fields;
+    expect(fields.referenceId.input).toBe(false);
+    expect(fields.razorpayCustomerId.input).toBe(false);
+    expect(fields.razorpaySubscriptionId.input).toBe(false);
+    expect(fields.razorpayPlanId.input).toBe(false);
+    expect(fields.status.input).toBe(false);
+    expect(fields.shortUrl.input).toBe(false);
+    expect(fields.cancelAtCycleEnd.input).toBe(false);
+  });
+
   it("status defaults to 'created'", () => {
     expect(subscriptions.subscription.fields.status.defaultValue).toBe(
       "created",
@@ -61,6 +72,10 @@ describe("user schema", () => {
     expect(user.user.fields.razorpayCustomerId.type).toBe("string");
     expect(user.user.fields.razorpayCustomerId.required).toBe(false);
   });
+
+  it("does not accept razorpayCustomerId from client input", () => {
+    expect(user.user.fields.razorpayCustomerId.input).toBe(false);
+  });
 });
 
 describe("organization schema", () => {
@@ -68,6 +83,12 @@ describe("organization schema", () => {
     expect(organization.organization.fields.razorpayCustomerId).toBeDefined();
     expect(organization.organization.fields.razorpayCustomerId.type).toBe(
       "string",
+    );
+  });
+
+  it("does not accept razorpayCustomerId from client input", () => {
+    expect(organization.organization.fields.razorpayCustomerId.input).toBe(
+      false,
     );
   });
 });
